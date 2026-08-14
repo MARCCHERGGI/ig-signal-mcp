@@ -196,9 +196,35 @@ async function callTool(name, args = {}) {
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
 const ok = (id, result) => send({ jsonrpc: '2.0', id, result });
 
+async function handle(msg) {
+  const { id, method, params } = msg;
+
+  if (method === 'initialize')
+    return ok(id, { protocolVersion: '2024-11-05', capabilities: { tools: {} },
+                    serverInfo: { name: 'ig-signal', version: '0.1.0' } });
+  if (method === 'tools/list') return ok(id, { tools: TOOLS });
+  if (method === 'tools/call') {
+    try {
+      const out = await callTool(params?.name, params?.arguments || {});
+      // isError marks the throttle/not-found cases so the agent can branch on them instead
+      // of having to parse prose out of a success payload.
+      return ok(id, { content: [{ type: 'text', text: JSON.stringify(out, null, 1) }], isError: !!out.error });
+    } catch (e) {
+      return ok(id, { content: [{ type: 'text', text: JSON.stringify({ error: 'server_error', message: String(e.message || e) }) }], isError: true });
+    }
+  }
+  if (id != null) ok(id, {});   // notifications need no reply
+}
+
 let buf = '';
 process.stdin.setEncoding('utf8');
-process.stdin.on('data', async (chunk) => {
+// The drain loop is SYNCHRONOUS on purpose. It used to be an async handler that awaited
+// callTool() mid-loop, so a second 'data' event could re-enter and mutate `buf` between the
+// slice and the resume — silently dropping whichever request was in flight. That bites
+// hardest here, because ig_compare holds the await for seconds per account while a client
+// keeps sending. Consume the buffer with no await in the loop, then dispatch; responses
+// carry their id, so JSON-RPC permits them to return out of order.
+process.stdin.on('data', (chunk) => {
   buf += chunk;
   let nl;
   while ((nl = buf.indexOf('\n')) >= 0) {
@@ -206,22 +232,6 @@ process.stdin.on('data', async (chunk) => {
     buf = buf.slice(nl + 1);
     if (!line) continue;
     let msg; try { msg = JSON.parse(line); } catch { continue; }
-    const { id, method, params } = msg;
-
-    if (method === 'initialize')
-      ok(id, { protocolVersion: '2024-11-05', capabilities: { tools: {} },
-               serverInfo: { name: 'ig-signal', version: '0.1.0' } });
-    else if (method === 'tools/list') ok(id, { tools: TOOLS });
-    else if (method === 'tools/call') {
-      try {
-        const out = await callTool(params?.name, params?.arguments || {});
-        // isError marks the throttle/not-found cases so the agent can branch on them instead
-        // of having to parse prose out of a success payload.
-        ok(id, { content: [{ type: 'text', text: JSON.stringify(out, null, 1) }], isError: !!out.error });
-      } catch (e) {
-        ok(id, { content: [{ type: 'text', text: JSON.stringify({ error: 'server_error', message: String(e.message || e) }) }], isError: true });
-      }
-    }
-    else if (id != null) ok(id, {});   // notifications need no reply
+    handle(msg);
   }
 });
