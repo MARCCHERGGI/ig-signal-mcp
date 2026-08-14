@@ -35,6 +35,16 @@ const APP_ID = '936619743392459';
 
 let lastFetch = 0;
 let throttledUntil = 0;
+let throttleStrikes = 0;
+
+// MEASURED 2026-08-14, and the reason this is not a flat 6 minutes: after a bulk crawl from
+// this IP the last successful fetch was 14:07:27Z and the endpoint was still answering 401
+// at 15:57Z — at least 110 minutes, not the "few minutes" Instagram's own message claims.
+// Retrying on a fixed short timer during a cooldown that long is just re-tripping it, so
+// each consecutive throttle doubles the wait: 6m, 12m, 24m, 48m, capped at 2h. Any success
+// resets the ladder.
+const BACKOFF_MS = [6, 12, 24, 48, 120].map((m) => m * 60_000);
+const backoffFor = (strikes) => BACKOFF_MS[Math.min(strikes, BACKOFF_MS.length - 1)];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cachePath = (u) => join(CACHE_DIR, `${u.toLowerCase().replace(/[^a-z0-9._-]/g, '_')}.json`);
@@ -82,13 +92,16 @@ async function fetchProfile(username, { allowStale = true } = {}) {
   // The throttle answers for EVERY username, so treat it as a global cooldown rather than a
   // fact about this account. Calling it "not found" would be the confident wrong answer.
   if (j?.require_login || /wait a few minutes/i.test(j?.message || '')) {
-    throttledUntil = Date.now() + 6 * 60_000;
+    const wait = backoffFor(throttleStrikes++);
+    throttledUntil = Date.now() + wait;
     const stale = allowStale ? readCache(username, Infinity) : null;
-    return { throttled: true, retryAfterSec: 360,
+    return { throttled: true, retryAfterSec: Math.ceil(wait / 1000),
              ...(stale ? { user: stale.user, stale: true, cachedAt: stale.at } : {}) };
   }
   const user = j?.data?.user;
   if (!user) return { notFound: true };
+
+  throttleStrikes = 0;   // a success means the cooldown is genuinely over
 
   try { writeFileSync(cachePath(username), JSON.stringify({ at: Date.now(), user })); } catch {}
   return { user };
@@ -139,7 +152,7 @@ const median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) =>
 // Every tool funnels its non-answers through here, so an agent gets one consistent, literal
 // story about why there is no data rather than four different shapes of silence.
 function problem(r, username) {
-  if (r.throttled && !r.user) return { error: 'rate_limited', message: `Instagram is rate-limiting this IP (it answers every username with 401 for a few minutes). Retry in about ${r.retryAfterSec}s. This is temporary and per-IP; it is not a fact about @${username}.`, retry_after_seconds: r.retryAfterSec };
+  if (r.throttled && !r.user) return { error: 'rate_limited', message: `Instagram is rate-limiting this IP — it answers every username with 401, and measured 2026-08-14 the cooldown ran over 110 minutes despite the "few minutes" in Instagram's own message. Retry in about ${r.retryAfterSec}s, and do not poll faster than that; polling appears to extend it. This is temporary and per-IP; it is not a fact about @${username}.`, retry_after_seconds: r.retryAfterSec };
   if (r.notFound) return { error: 'not_found', message: `No public profile for @${username}. It may not exist, or it may have been renamed.` };
   if (r.error) return { error: 'fetch_failed', message: r.error };
   return null;
@@ -163,7 +176,18 @@ async function callTool(name, args = {}) {
         best_post: best ? { url: best.url, likes: best.likes, ratio: Number((best.likes / (s.followers || 1)).toFixed(2)) } : null,
         ...staleNote(r) });
     }
-    return { accounts: rows };
+    // Every row failing has to surface as a tool-level error. Returning {accounts:[...]} with
+    // isError false while each entry inside says rate_limited reads as success to any agent
+    // branching on isError — caught doing exactly that on a live throttled run 2026-08-14.
+    const dead = rows.filter((x) => x.error);
+    if (dead.length === rows.length && rows.length) {
+      const limited = dead.filter((x) => x.error === 'rate_limited');
+      return { error: limited.length ? 'rate_limited' : 'fetch_failed',
+               message: `No account could be fetched. ${dead[0].message}`,
+               ...(limited.length ? { retry_after_seconds: limited[0].retry_after_seconds } : {}),
+               accounts: rows };
+    }
+    return { accounts: rows, ...(dead.length ? { partial: true, failed: dead.length } : {}) };
   }
 
   const username = String(args.username || '').replace(/^@/, '').trim();

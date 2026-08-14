@@ -48,9 +48,21 @@ Public accounts only. Private profiles return stats but no posts, because Instag
 
 After roughly 80 profile fetches from one IP, Instagram starts answering **every** request, for **every** username, with HTTP 401 and `{"message":"Please wait a few minutes before you try again.","require_login":true}`.
 
-It is per-IP and it is temporary, but **do not trust the "few minutes" in that message.** Measured 2026-08-14: after a ~80-account crawl, the endpoint returned 401 continuously for over 10 minutes while being polled once every 45 seconds. Polling during a cooldown appears to refresh it, so the fastest way out is to stop asking.
+It is per-IP and it is temporary, but **the "few minutes" in that message is wrong by more than an order of magnitude.**
 
-That is the single most important behaviour here, and it is why this server never retries while throttled — it returns the throttle to your agent immediately and leaves the endpoint alone.
+Measured 2026-08-14, from this repo's own IP:
+
+| | |
+|---|---|
+| last successful fetch | `14:07:27Z` |
+| still returning 401 | `15:57Z` |
+| **cooldown observed** | **≥ 110 minutes** |
+
+Verified with plain `curl` and no server in the path, so this is Instagram's behaviour and not a client artifact. An earlier reading in this README said "over 10 minutes" — that was simply the point at which I stopped watching, and it is corrected here.
+
+Polling during a cooldown appears to extend it, so the server **escalates its own backoff** on each consecutive throttle — 6m, 12m, 24m, 48m, capped at 2h — and resets the ladder the moment a fetch succeeds. It never retries while throttled; it hands the throttle straight back to your agent and leaves the endpoint alone.
+
+Plan for this. If your workload needs hundreds of profiles, it does not fit in one IP-hour, and no amount of retry logic changes that.
 
 This matters because a naive client reads that 401 as "private account" or "no such user" and hands your agent a confident wrong answer. This server does not:
 
