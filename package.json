@@ -1,0 +1,12 @@
+{
+  "name": "ig-signal-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for Instagram research with no API key and no scraping bill. Profile stats, recent posts with like counts, and outperformer detection.",
+  "type": "module",
+  "bin": { "ig-signal-mcp": "./server.mjs" },
+  "main": "server.mjs",
+  "files": ["server.mjs", "README.md"],
+  "engines": { "node": ">=18" },
+  "keywords": ["mcp", "model-context-protocol", "instagram", "social-media", "research", "claude", "agent", "creator-economy"],
+  "license": "MIT"
+}
