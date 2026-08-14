@@ -56,13 +56,16 @@ Measured 2026-08-14, from this repo's own IP:
 |---|---|
 | last successful fetch | `14:07:27Z` |
 | still returning 401 | `15:57Z` |
-| **cooldown observed** | **≥ 110 minutes** |
+| still returning 401 | `17:30Z` |
+| **cooldown observed** | **≥ 3h 23m, and still running when I stopped measuring** |
 
-Verified with plain `curl` and no server in the path, so this is Instagram's behaviour and not a client artifact. An earlier reading in this README said "over 10 minutes" — that was simply the point at which I stopped watching, and it is corrected here.
+Verified with plain `curl` and no server in the path, so this is Instagram's behaviour and not a client artifact. Two earlier figures in this README — "a few minutes", then "over 10 minutes" — were each just the point at which I stopped watching. This one is a **lower bound too**: the cooldown had not ended when I stopped polling, deliberately, because polling appears to extend it.
 
-Polling during a cooldown appears to extend it, so the server **escalates its own backoff** on each consecutive throttle — 6m, 12m, 24m, 48m, capped at 2h — and resets the ladder the moment a fetch succeeds. It never retries while throttled; it hands the throttle straight back to your agent and leaves the endpoint alone.
+The trigger was roughly 80 profile fetches at ~1s spacing. Treat that as the ceiling, not a target.
 
-Plan for this. If your workload needs hundreds of profiles, it does not fit in one IP-hour, and no amount of retry logic changes that.
+The server **escalates its own backoff** on each consecutive throttle — 6m, 12m, 24m, 48m, capped at 2h — and resets the ladder the moment a fetch succeeds. It never retries while throttled; it hands the throttle straight back to your agent and leaves the endpoint alone.
+
+**Plan for this.** A workload needing hundreds of profiles does not fit in one IP-day, and no amount of retry logic changes that. Space your crawls, cache aggressively (this server does, 3h by default), and treat a throttle as a scheduling problem rather than an error to retry through.
 
 This matters because a naive client reads that 401 as "private account" or "no such user" and hands your agent a confident wrong answer. This server does not:
 
